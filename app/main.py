@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.predict import predict_credit_risk
+from src.agent import run_agent
 
 
 # Page configuration
@@ -247,4 +248,34 @@ with st.expander("About this assessment"):
         "The model uses nine applicant features. "
         "Loan grade and interest rate are intentionally "
         "excluded from the current model."
+    )
+
+
+st.divider()
+st.header("Credit Risk Assistant Chatbot")
+st.caption("Answers are grounded in the ML model, sample policy documents, and Neo4j graph when relevant.")
+
+if "agent_chat" not in st.session_state:
+    st.session_state.agent_chat = []
+
+for message in st.session_state.agent_chat:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+prompt = st.chat_input("Ask about credit risk, loan policies, or loan requirements...")
+if prompt:
+    st.session_state.agent_chat.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking and selecting the relevant tools..."):
+            response = run_agent(prompt)
+        st.markdown(response["answer"])
+        if response.get("logs"):
+            with st.expander("Agent execution log"):
+                st.json(response["logs"])
+        st.caption(f"Tool iterations: {response.get('iterations', 0)} / 5")
+    st.session_state.agent_chat.append(
+        {"role": "assistant", "content": response["answer"]}
     )

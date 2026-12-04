@@ -1,0 +1,7 @@
+# Install these additions after the existing requirements.txt
+langgraph>=0.2.0
+langchain-ollama>=0.2.0
+langchain-core>=0.3.0
+chromadb>=1.5.0
+langchain-text-splitters>=1.2.0
+python-dotenv>=1.0.0
