@@ -1,0 +1,18 @@
+Final automated test run
+========================
+
+Command:
+python -m pytest -q
+
+Result:
+35 passed, 1 warning in 14.41s
+
+The warning is an XGBoost compatibility warning when loading the saved
+serialized model. It does not cause any test failure.
+
+Verified groups:
+- ML prediction tests
+- Input validation tests
+- LangGraph agent tests
+- Agent tool adapter tests
+- Neo4j graph tests

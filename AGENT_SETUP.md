@@ -20,7 +20,7 @@ Also make sure the existing `requirements.txt` dependencies are installed.
 
 ## 4. Configure keys
 Copy `.env.agent.example` values into the repository's `.env` file.
-Install Ollama (https://ollama.com), start it, then run `ollama pull llama3.1`
+Install Ollama (https://ollama.com), start it, then run `ollama pull llama3.2:1b`
 once (or another tool-calling-capable model, e.g. `qwen2.5:7b`). No API key
 or internet is needed at runtime for the LLM itself.
 Set the Neo4j variables to the database used by the project.

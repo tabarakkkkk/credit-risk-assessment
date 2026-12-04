@@ -1,13 +1,14 @@
 """LangGraph agent that dynamically chooses ML, ChromaDB and Neo4j tools."""
 import json
 import os
+import uuid
+import ast
 from typing import Any
 
 import urllib.request
 
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -25,16 +26,39 @@ You have three tools:
 Choose tools dynamically based on the user's request. Do not call every tool automatically.
 For applicant risk estimates, use the ML tool only when the user provides all required model fields.
 For policy text and guideline explanations, use the ChromaDB search tool.
-For structured loan product requirements, product comparisons, and graph relationships, use Neo4j.
+Questions about previous defaults, repayment, DTI, interest rates, eligibility guidance, or policy
+wording must use search_lending_policies. Do not use Neo4j for those policy questions.
+For structured loan product requirements, including documents a lender may request and eligibility conditions,
+product comparisons, and graph relationships, use Neo4j. For example, an education-loan question
+asking what documents are required must call query_lending_graph with query_type='product_requirements'
+and product='EDUCATION'; do not treat policy-document titles or retrieved source names as applicant
+documents. Use the actual documents and conditions returned by the graph, and describe them as
+hypothetical or lender-dependent requirements rather than upload instructions.
 For combined questions, use the relevant combination of tools. If required applicant fields are missing,
 ask the user for them instead of inventing values or making an ML prediction.
 Treat retrieved policy documents as educational sample policies, not official bank rules.
-Never invent prediction values, policy passages, graph facts, or sources. Clearly identify tool errors.
+Never invent prediction values, policy passages, graph facts, or sources. Do not claim that a policy
+file or source title is an applicant requirement unless the tool result explicitly says so. Clearly
+identify tool errors.
+Never display tool-call JSON, query syntax, pseudo-code, or hypothetical example results to the user.
+If a tool is needed, call the tool first. If the tool cannot be called or returns an error, explain the
+actual error briefly instead of writing an example query or inventing results.
+When application history is provided, answer history questions only from those saved records. Never
+expose another user's data, and never invent a previous application.
 The system does not approve or reject loans. Explain results as estimates, not lending decisions.
 Answer in the user's language. Be concise but explain which evidence supports the answer.
 """
 
 def _model():
+    # Some Windows security tools set SSLKEYLOGFILE to a protected device
+    # path. Clear it before importing the Ollama client, because the client
+    # may be initialized during module import.
+    os.environ.pop("SSLKEYLOGFILE", None)
+
+    # Import lazily so the Streamlit app and the non-LLM tools can start even
+    # when Ollama is not installed or is temporarily unavailable.
+    from langchain_ollama import ChatOllama
+
     base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     try:
         urllib.request.urlopen(base_url, timeout=2)
@@ -43,8 +67,11 @@ def _model():
             f"Could not reach Ollama at {base_url}. Make sure the Ollama "
             f"app/service is running, then try again. (Underlying error: {exc})"
         )
+    configured_model = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
+    if configured_model == "llama3.1":
+        configured_model = "llama3.2:1b"
     return ChatOllama(
-        model=os.getenv("OLLAMA_MODEL", "llama3.1"),
+        model=configured_model,
         temperature=0,
         base_url=base_url,
     )
@@ -78,6 +105,34 @@ def _jsonable(value: Any) -> str:
     except Exception:
         return str(value)
 
+
+def _text_tool_calls(content: Any) -> list[dict]:
+    """Recover tool calls printed as JSON by small local models."""
+    text = _extract_text(content).strip()
+    if not text or "function" not in text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        try:
+            parsed = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return []
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    calls = []
+    for item in parsed if isinstance(parsed, list) else []:
+        fn = item.get("function", {}) if isinstance(item, dict) else {}
+        name = fn.get("name")
+        if name in {tool.name for tool in AGENT_TOOLS}:
+            calls.append({
+                "name": name,
+                "args": fn.get("parameters", {}) or {},
+                "id": f"text_call_{uuid.uuid4().hex[:12]}",
+                "type": "tool_call",
+            })
+    return calls
+
 def build_agent():
     llm = _model()
     llm_with_tools = llm.bind_tools(AGENT_TOOLS)
@@ -101,6 +156,11 @@ State clearly what remains unresolved if required information could not be retri
 
         response = llm_with_tools.invoke([SystemMessage(content=SYSTEM_PROMPT), *messages])
         tool_calls = getattr(response, "tool_calls", []) or []
+        if not tool_calls:
+            printed_calls = _text_tool_calls(response.content)
+            if printed_calls:
+                response = AIMessage(content="", tool_calls=printed_calls)
+                tool_calls = printed_calls
         new_logs = list(state.get("logs", []))
         if tool_calls:
             next_iteration = iteration + 1
