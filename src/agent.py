@@ -52,18 +52,18 @@ Answer naturally and directly. If information is unavailable, say that it is not
 """
 
 def _model():
-    # Use the hosted Gemini model configured in .env. Clear a Windows
-    # security-tool SSL keylog override before importing the client.
-    os.environ.pop("SSLKEYLOGFILE", None)
-    from langchain_google_genai import ChatGoogleGenerativeAI
+    """Return the free local model used for open-ended wording.
 
-    api_key = os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        raise RuntimeError("GOOGLE_API_KEY is missing from .env")
-    return ChatGoogleGenerativeAI(
-        model=os.getenv("GOOGLE_MODEL", "gemini-2.5-flash"),
+    Tool routing is handled before this model is called whenever the intent is
+    clear. Ollama keeps the remaining conversational path free and local.
+    """
+    os.environ.pop("SSLKEYLOGFILE", None)
+    from langchain_ollama import ChatOllama
+
+    return ChatOllama(
+        model=os.getenv("OLLAMA_MODEL", "llama3.2:1b"),
+        base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         temperature=0,
-        google_api_key=api_key,
     )
 
 def _extract_text(content: Any) -> str:
@@ -294,7 +294,14 @@ def run_agent(question: str, chat_history: list | None = None) -> dict:
             [str(getattr(item, "content", "")) for item in (chat_history or [])],
         )
         product = understanding.get("entities", {}).get("product")
-        if understanding.get("intent") == "graph_query" and product:
+        # Keep ordinary document questions on the LLM/tool path. The graph
+        # shortcut is reserved for explicit graph/product-relationship asks;
+        # this prevents a broad "education loan documents" question from
+        # bypassing the ChromaDB policy tool.
+        explicit_graph_request = any(word in question.lower() for word in (
+            "neo4j", "graph", "relationship", "connected to", "compare products",
+        ))
+        if understanding.get("intent") == "graph_query" and product and explicit_graph_request:
             query_type = "product_policies" if any(
                 word in question.lower() for word in ("policy", "policies", "govern")
             ) else "product_requirements"

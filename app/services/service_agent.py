@@ -95,6 +95,86 @@ def _simple_conversation_answer(question):
     return None
 
 
+def _incomplete_question(question):
+    """Reject fragments before they can be interpreted as a real request."""
+    text = " ".join(str(question or "").lower().split())
+    if not text:
+        return True
+    fragments = {
+        "what", "what is", "what are", "what only", "what is only", "how", "how?", "why",
+        "which", "tell me", "explain", "only", "and", "then", "this",
+        "ما", "ماذا", "كيف", "ليه", "ازاي", "ايه",
+    }
+    if text.rstrip("?") in fragments:
+        return True
+    words = text.rstrip("?").split()
+    # A one- or two-word WH fragment without a domain noun is not answerable.
+    return len(words) <= 2 and words[0] in {"what", "how", "why", "which", "ما", "ماذا", "كيف", "ليه", "ازاي", "ايه"}
+
+
+def _cannot_determine():
+    return {
+        "status": "ok",
+        "message": "The answer cannot be determined from that question alone. Please include the topic or the specific loan/applicant information you want me to use.",
+        "logs": [],
+        "iterations": 0,
+    }
+
+
+def _policy_answer(question):
+    """Route policy wording directly to ChromaDB, without an LLM decision."""
+    try:
+        from src.agent_tools import search_lending_policies
+        result = search_lending_policies.invoke({"query": question, "k": 4})
+        if result.get("status") != "ok":
+            return None
+        matches = result.get("matches", [])
+        if not matches:
+            return {
+                "status": "ok",
+                "message": "The answer cannot be determined from the available policy documents because no relevant policy passage was found.",
+                "logs": [{"iteration": 1, "action": "tool_call", "tool": "search_lending_policies", "tool_input": {"query": question, "k": 4}, "tool_output": result}],
+                "iterations": 1,
+            }
+        lines = ["Based on the available project policy documents:"]
+        for match in matches[:3]:
+            source = match.get("source", "policy document")
+            passage = " ".join(str(match.get("text", "")).split())
+            if passage:
+                lines.append(f"- {passage} ({source})")
+        lines.append("These are educational project policies, not official lender rules.")
+        return {
+            "status": "ok",
+            "message": "\n".join(lines),
+            "logs": [{"iteration": 1, "action": "tool_call", "tool": "search_lending_policies", "tool_input": {"query": question, "k": 4}, "tool_output": result}],
+            "iterations": 1,
+        }
+    except Exception:
+        return None
+
+
+def _prediction_answer(question, applicant_data):
+    if not applicant_data:
+        return None
+    text = question.lower()
+    if not any(term in text for term in ("risk", "default", "predict", "probability", "assessment", "score")):
+        return None
+    try:
+        from src.agent_tools import credit_risk_prediction
+        result = credit_risk_prediction.invoke({"applicant_data": applicant_data})
+        if result.get("status") != "ok":
+            return _cannot_determine()
+        data = result["result"]
+        return {
+            "status": "ok",
+            "message": f"For the submitted application, the model estimates a {data['default_probability']:.2%} probability of default. The predicted class is {data['predicted_label']} ({data['risk_category']}). This is an estimate, not an approval or rejection decision.",
+            "logs": [{"iteration": 1, "action": "tool_call", "tool": "credit_risk_prediction", "tool_input": {"applicant_data": applicant_data}, "tool_output": result}],
+            "iterations": 1,
+        }
+    except Exception:
+        return _cannot_determine()
+
+
 def _general_loan_answer(question):
     text = question.lower()
     calculation_terms = {
@@ -171,6 +251,8 @@ def _direct_graph_answer(question, understanding):
 
 
 def ask_agent(question, chat_history=None, applicant_data=None, application_history=None):
+    if _incomplete_question(question):
+        return _cannot_determine()
     question_lower = question.lower()
     understanding = understand_query(
         question,
@@ -179,12 +261,19 @@ def ask_agent(question, chat_history=None, applicant_data=None, application_hist
     simple_answer = _simple_conversation_answer(question)
     if simple_answer:
         return simple_answer
-    loan_answer = _general_loan_answer(question)
-    if loan_answer:
-        return loan_answer
+    prediction_answer = _prediction_answer(question, applicant_data)
+    if prediction_answer:
+        return prediction_answer
     graph_answer = _direct_graph_answer(question, understanding)
     if graph_answer:
         return graph_answer
+    if understanding["intent"] == "policy_search":
+        policy_answer = _policy_answer(question)
+        if policy_answer:
+            return policy_answer
+    loan_answer = _general_loan_answer(question)
+    if loan_answer:
+        return loan_answer
     general_answer = _general_risk_answer(question)
     if general_answer:
         return general_answer

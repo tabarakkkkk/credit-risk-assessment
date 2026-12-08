@@ -286,12 +286,15 @@ def chatbot_page():
     st.markdown("<div class='chat-subtitle'>Ask about applicant risk, loan policies, or possible scenarios.</div>", unsafe_allow_html=True)
     if "chat_history" not in st.session_state:
         st.session_state.chat_history=[]
+    if st.session_state.get("last_agent_route"):
+        st.caption(f"Last route: {st.session_state.last_agent_route}")
     clear_col, _ = st.columns([.2, .8])
     with clear_col:
         if st.button("Clear chat", key="clear_chat", width="stretch"):
             st.session_state.chat_history=[]
             st.session_state.pop("last_agent_logs", None)
             st.session_state.pop("last_agent_iterations", None)
+            st.session_state.pop("last_agent_route", None)
             st.rerun()
     suggestions=[
         "Explain the risk for my submitted application.",
@@ -344,6 +347,15 @@ def chatbot_page():
             response=ask_agent(prompt.strip(), chat_history=st.session_state.chat_history[:-1], applicant_data=applicant_context, application_history=history_context)
         if response.get("status") != "ok":
             st.error(response.get("message", "The assistant could not answer this question."))
+        route_labels = {
+            "search_lending_policies": "ChromaDB policy search",
+            "query_lending_graph": "Neo4j lending graph",
+            "credit_risk_prediction": "saved credit-risk model",
+        }
+        routes = [route_labels.get(item.get("tool"), item.get("tool")) for item in response.get("logs", []) if item.get("tool")]
+        st.session_state.last_agent_route = ", ".join(dict.fromkeys(routes)) if routes else "direct clarification or conversation"
+        st.session_state.last_agent_logs = response.get("logs", [])
+        st.session_state.last_agent_iterations = response.get("iterations", 0)
         st.session_state.chat_history.append({"role":"assistant","content":response["message"]})
         st.rerun()
 
