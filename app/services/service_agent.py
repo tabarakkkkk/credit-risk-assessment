@@ -152,6 +152,28 @@ def _information_needed_answer(question):
     }
 
 
+def _risk_label_answer(question):
+    text = question.lower()
+    if "lower risk" in text:
+        label = "Lower Risk"
+        meaning = "The saved model classified the submitted applicant below its configured default-risk threshold."
+    elif "higher risk" in text:
+        label = "Higher Risk"
+        meaning = "The saved model classified the submitted applicant at or above its configured default-risk threshold."
+    else:
+        return None
+    return {
+        "status": "ok",
+        "message": (
+            f"{label} is a model category, not a loan approval. {meaning} "
+            "It is based on the applicant features used by this project, including income, loan amount, loan-to-income ratio, employment length, credit-history length, and previous-default status. "
+            "The category is an estimate and should be reviewed with the probability, input data, and applicable lender policy."
+        ),
+        "logs": [],
+        "iterations": 0,
+    }
+
+
 def _safe_display_message(message, logs=None):
     """Never expose raw model function-call payloads in the chat UI."""
     text = str(message or "").strip()
@@ -365,9 +387,12 @@ def _general_loan_answer(question):
 def _direct_graph_answer(question, understanding):
     """Execute a high-confidence graph request without fragile model tool JSON."""
     product = understanding.get("entities", {}).get("product")
-    if understanding.get("intent") != "graph_query" or not product:
-        return None
     text = question.lower()
+    explicit_product_request = product and any(term in text for term in (
+        "eligibility", "eligible", "requirements", "required documents", "documents", "compare",
+    ))
+    if (understanding.get("intent") != "graph_query" and not explicit_product_request) or not product:
+        return None
     product_b = understanding.get("entities", {}).get("product_b", "")
     query_type = (
         "compare_products" if "compare" in text and product_b
@@ -474,6 +499,9 @@ def ask_agent(question, chat_history=None, applicant_data=None, application_hist
     information_answer = _information_needed_answer(question)
     if information_answer:
         return information_answer
+    risk_label_answer = _risk_label_answer(question)
+    if risk_label_answer:
+        return risk_label_answer
     explicit_policy = any(term in question_lower for term in (
         "policy", "policies", "guidance", "repayment", "interest rate",
         "dti", "collateral", "loan limit", "previous default policy",
