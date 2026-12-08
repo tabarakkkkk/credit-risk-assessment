@@ -3,7 +3,7 @@
 from .ingest import get_collection, ingest
 
 
-def policies_search(query, k=3, min_score=0.35):
+def policies_search(query, k=3, min_score=0.0):
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must be a non-empty string")
     collection = get_collection()

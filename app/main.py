@@ -297,8 +297,6 @@ def chatbot_page():
         "Explain the risk for my submitted application.",
         "What does the previous-default policy say?",
         "What documents may be requested for an education loan?",
-        "Compare education and medical loan products.",
-        "What guidance is available about debt-to-income ratio?",
     ]
     with st.container(border=True):
         with st.container(height=470, border=False):

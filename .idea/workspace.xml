@@ -5,10 +5,16 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="d8cd13ed-65b3-4b55-9180-937249afa1a9" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/.env.example" beforeDir="false" afterPath="$PROJECT_DIR$/.env.example" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/app/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/main.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/models/credit_risk_xgboost.joblib" beforeDir="false" afterPath="$PROJECT_DIR$/models/credit_risk_xgboost.joblib" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/app/services/service_agent.py" beforeDir="false" afterPath="$PROJECT_DIR$/app/services/service_agent.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/data/app/users.db" beforeDir="false" afterPath="$PROJECT_DIR$/data/app/users.db" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/rag/chroma_db/0ce12a7f-5ed6-44cd-a3f2-da9f783b2a99/data_level0.bin" beforeDir="false" afterPath="$PROJECT_DIR$/rag/chroma_db/0ce12a7f-5ed6-44cd-a3f2-da9f783b2a99/data_level0.bin" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/rag/chroma_db/0ce12a7f-5ed6-44cd-a3f2-da9f783b2a99/length.bin" beforeDir="false" afterPath="$PROJECT_DIR$/rag/chroma_db/0ce12a7f-5ed6-44cd-a3f2-da9f783b2a99/length.bin" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/rag/chroma_db/chroma.sqlite3" beforeDir="false" afterPath="$PROJECT_DIR$/rag/chroma_db/chroma.sqlite3" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/rag/retriever.py" beforeDir="false" afterPath="$PROJECT_DIR$/rag/retriever.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/agent.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/agent.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/cleaning.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/cleaning.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -111,7 +117,7 @@
   <component name="SharedIndexes">
     <attachedChunks>
       <set>
-        <option value="bundled-python-sdk-342d7f33e45b-e0583fc556d1-com.jetbrains.pycharm.pro.sharedIndexes.bundled-PY-263.7307.351" />
+        <option value="bundled-python-sdk-348a24fa61fa-5312c7369657-com.jetbrains.pycharm.community.sharedIndexes.bundled-PC-251.23774.444" />
       </set>
     </attachedChunks>
   </component>

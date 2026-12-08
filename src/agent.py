@@ -5,15 +5,14 @@ import uuid
 import ast
 from typing import Any
 
-import urllib.request
-
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from src.agent_state import AgentState
-from src.agent_tools import AGENT_TOOLS
+from src.agent_tools import AGENT_TOOLS, TOOLS_BY_NAME
+from src.query_understanding import understand_query
 
 load_dotenv()
 
@@ -25,6 +24,8 @@ You have three tools:
 
 Choose tools dynamically based on the user's request. Do not call every tool automatically.
 For applicant risk estimates, use the ML tool only when the user provides all required model fields.
+If the user asks generally what makes a loan risky, explain general risk factors from policy evidence; do not invent applicant values and do not call the ML tool.
+For a specific risk prediction, if any required applicant field is missing, say that the specific answer cannot be determined and ask for the missing fields.
 For policy text and guideline explanations, use the ChromaDB search tool.
 Questions about previous defaults, repayment, DTI, interest rates, eligibility guidance, or policy
 wording must use search_lending_policies. Do not use Neo4j for those policy questions.
@@ -47,33 +48,22 @@ When application history is provided, answer history questions only from those s
 expose another user's data, and never invent a previous application.
 The system does not approve or reject loans. Explain results as estimates, not lending decisions.
 Answer in the user's language. Be concise but explain which evidence supports the answer.
+Answer naturally and directly. If information is unavailable, say that it is not stated in the available project data and explain what is missing. Never output JSON, function-call syntax, schema text, or code fences as the final answer.
 """
 
 def _model():
-    # Some Windows security tools set SSLKEYLOGFILE to a protected device
-    # path. Clear it before importing the Ollama client, because the client
-    # may be initialized during module import.
+    # Use the hosted Gemini model configured in .env. Clear a Windows
+    # security-tool SSL keylog override before importing the client.
     os.environ.pop("SSLKEYLOGFILE", None)
+    from langchain_google_genai import ChatGoogleGenerativeAI
 
-    # Import lazily so the Streamlit app and the non-LLM tools can start even
-    # when Ollama is not installed or is temporarily unavailable.
-    from langchain_ollama import ChatOllama
-
-    base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    try:
-        urllib.request.urlopen(base_url, timeout=2)
-    except Exception as exc:
-        raise RuntimeError(
-            f"Could not reach Ollama at {base_url}. Make sure the Ollama "
-            f"app/service is running, then try again. (Underlying error: {exc})"
-        )
-    configured_model = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-    if configured_model == "llama3.1":
-        configured_model = "llama3.2:1b"
-    return ChatOllama(
-        model=configured_model,
+    api_key = os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        raise RuntimeError("GOOGLE_API_KEY is missing from .env")
+    return ChatGoogleGenerativeAI(
+        model=os.getenv("GOOGLE_MODEL", "gemini-2.5-flash"),
         temperature=0,
-        base_url=base_url,
+        google_api_key=api_key,
     )
 
 def _extract_text(content: Any) -> str:
@@ -106,32 +96,84 @@ def _jsonable(value: Any) -> str:
         return str(value)
 
 
+def _safe_final_answer(answer: str, logs: list[dict]) -> str:
+    """Prevent raw model tool-call payloads from appearing in the UI."""
+    text = str(answer or "").strip()
+    raw_markers = ("\"function\"", "\"parameters\"", "type\":\"function\"")
+    if not any(marker in text for marker in raw_markers):
+        return text
+    successful = [entry for entry in logs if entry.get("tool_output")]
+    if successful:
+        latest = successful[-1]
+        return (
+            f"The available result was returned by {latest.get('tool', 'the selected tool')}.\n"
+            f"{latest.get('tool_output')}"
+        )
+    return "That information is not stated in the available project data, and no supporting tool result was found."
+
+
 def _text_tool_calls(content: Any) -> list[dict]:
     """Recover tool calls printed as JSON by small local models."""
     text = _extract_text(content).strip()
     if not text or "function" not in text:
         return []
-    try:
-        parsed = json.loads(text)
-    except (TypeError, ValueError):
+    parsed = []
+    # Some local models emit several JSON objects next to each other instead
+    # of returning one valid JSON array. Decode every object that is present.
+    decoder = json.JSONDecoder()
+    cursor = 0
+    while cursor < len(text):
+        start = text.find("{", cursor)
+        if start < 0:
+            break
         try:
-            parsed = ast.literal_eval(text)
+            item, end = decoder.raw_decode(text[start:])
+            parsed.append(item)
+            cursor = start + end
+        except json.JSONDecodeError:
+            cursor = start + 1
+    if not parsed:
+        try:
+            value = ast.literal_eval(text)
+            parsed = value if isinstance(value, list) else [value]
         except (ValueError, SyntaxError):
             return []
-    if isinstance(parsed, dict):
-        parsed = [parsed]
     calls = []
-    for item in parsed if isinstance(parsed, list) else []:
+    for item in parsed:
         fn = item.get("function", {}) if isinstance(item, dict) else {}
-        name = fn.get("name")
+        if isinstance(fn, str):
+            name = fn
+            parameters = item.get("parameters", item.get("arguments", {}))
+        else:
+            name = fn.get("name") if isinstance(fn, dict) else None
+            parameters = fn.get("parameters", fn.get("arguments", {})) if isinstance(fn, dict) else {}
         if name in {tool.name for tool in AGENT_TOOLS}:
             calls.append({
                 "name": name,
-                "args": fn.get("parameters", {}) or {},
+                "args": parameters or {},
                 "id": f"text_call_{uuid.uuid4().hex[:12]}",
                 "type": "tool_call",
             })
     return calls
+
+
+def _repair_schema_arguments(tool_name: str, args: Any, messages: list) -> dict:
+    """Repair a schema-as-arguments call occasionally emitted by tiny models."""
+    if not isinstance(args, dict) or "properties" not in args:
+        return args if isinstance(args, dict) else {}
+    if tool_name != "query_lending_graph":
+        return {}
+    question = " ".join(
+        str(getattr(message, "content", "")) for message in messages[-3:]
+    ).upper()
+    product = "EDUCATION" if "EDUCATION" in question or "STUDENT" in question else ""
+    if "DOCUMENT" in question or "REQUIREMENT" in question or "ELIGIB" in question:
+        return {
+            "query_type": "product_requirements",
+            "product": product,
+            "query": question.lower(),
+        }
+    return {"query_type": "list_products"}
 
 def build_agent():
     llm = _model()
@@ -156,6 +198,29 @@ State clearly what remains unresolved if required information could not be retri
 
         response = llm_with_tools.invoke([SystemMessage(content=SYSTEM_PROMPT), *messages])
         tool_calls = getattr(response, "tool_calls", []) or []
+        # Some small local models return a nested OpenAI-style shape after
+        # LangChain has already normalized it, for example:
+        # args={"function": {"name": "...", "parameters": {...}}}.
+        # ToolNode expects the actual parameter dictionary in `args`.
+        normalized_tool_calls = []
+        for call in tool_calls:
+            args = call.get("args", {}) or {}
+            tool_name = call.get("name")
+            if isinstance(args, dict):
+                nested = args.get("function")
+                if isinstance(nested, dict):
+                    tool_name = nested.get("name", tool_name)
+                    args = nested.get("parameters", nested.get("arguments", {})) or {}
+                elif isinstance(nested, str):
+                    # Ollama may emit:
+                    # {type: function, function: tool_name, parameters: {...}}
+                    tool_name = nested
+                    args = args.get("parameters", args.get("arguments", {})) or {}
+            args = _repair_schema_arguments(tool_name, args, messages)
+            normalized_tool_calls.append({**call, "name": tool_name, "args": args})
+        if normalized_tool_calls:
+            tool_calls = normalized_tool_calls
+            response = AIMessage(content=response.content, tool_calls=tool_calls)
         if not tool_calls:
             printed_calls = _text_tool_calls(response.content)
             if printed_calls:
@@ -222,6 +287,38 @@ def run_agent(question: str, chat_history: list | None = None) -> dict:
         return {"status": "error", "answer": "Please enter a non-empty question.",
                 "logs": [], "iterations": 0}
     try:
+        # Do not spend a hosted-LLM round on a clear graph lookup. The
+        # understanding layer has already identified the intent and product.
+        understanding = understand_query(
+            question,
+            [str(getattr(item, "content", "")) for item in (chat_history or [])],
+        )
+        product = understanding.get("entities", {}).get("product")
+        if understanding.get("intent") == "graph_query" and product:
+            query_type = "product_policies" if any(
+                word in question.lower() for word in ("policy", "policies", "govern")
+            ) else "product_requirements"
+            result = TOOLS_BY_NAME["query_lending_graph"].invoke({
+                "query_type": query_type,
+                "product": product,
+                "query": question,
+            })
+            if result.get("status") == "ok":
+                data = result.get("result", {})
+                if query_type == "product_requirements":
+                    answer = (
+                        f"For the {data.get('product', product)}, documents that may be required include: "
+                        f"{'; '.join(data.get('documents', []))}. "
+                        f"Eligibility conditions include: {'; '.join(data.get('eligibility_conditions', []))}."
+                    )
+                else:
+                    answer = f"The policies connected to the {data.get('product', product)} are: {', '.join(data.get('policies', []))}."
+                return {
+                    "status": "ok",
+                    "answer": answer + " These are sample project requirements and may depend on the lender.",
+                    "logs": [{"iteration": 1, "action": "tool_call", "tool": "query_lending_graph", "tool_input": {"query_type": query_type, "product": product}, "tool_output": result}],
+                    "iterations": 1,
+                }
         graph = build_agent()
         messages = list(chat_history or [])
         messages.append(HumanMessage(content=question.strip()))
@@ -231,9 +328,13 @@ def run_agent(question: str, chat_history: list | None = None) -> dict:
             "logs": [],
             "final_answer": "",
         })
+        answer = _safe_final_answer(
+            result.get("final_answer") or _extract_text(result["messages"][-1].content),
+            result.get("logs", []),
+        )
         return {
             "status": "ok",
-            "answer": result.get("final_answer") or _extract_text(result["messages"][-1].content),
+            "answer": answer,
             "logs": result.get("logs", []),
             "iterations": result.get("iteration_count", 0),
         }

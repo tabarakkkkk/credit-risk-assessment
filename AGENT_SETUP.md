@@ -20,10 +20,8 @@ Also make sure the existing `requirements.txt` dependencies are installed.
 
 ## 4. Configure keys
 Copy `.env.agent.example` values into the repository's `.env` file.
-Install Ollama (https://ollama.com), start it, then run `ollama pull llama3.2:1b`
-once (or another tool-calling-capable model, e.g. `qwen2.5:7b`). No API key
-or internet is needed at runtime for the LLM itself.
-Set the Neo4j variables to the database used by the project.
+Install Ollama, start it, and run `ollama pull llama3.2:1b`. Set the Ollama
+variables and Neo4j variables in `.env` for the project.
 
 ## 5. Build ChromaDB
 The RAG code stores its persistent collection in `rag/chroma_db/` and ingests the
@@ -105,5 +103,5 @@ Do not commit `.env`, API keys, local virtual environments, or user databases.
 - `iteration_count` counts tool rounds, not raw LLM invocations.
 - The sample policy documents in this project are educational examples, not official
   bank lending rules.
-- This implementation uses a fully local LLM served by Ollama through
-  `langchain-ollama`; no API key or internet access is required for the LLM.
+- This implementation uses a local LLM served by Ollama through
+  `langchain-ollama`.

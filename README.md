@@ -47,7 +47,7 @@ the application with:
 python -m streamlit run app/main.py
 ```
 
-Ollama must be running for live chatbot answers. The agent itself limits tool
+Ollama must be running with the `llama3.2:1b` model for live chatbot answers. The agent itself limits tool
 execution to five iterations and returns structured execution logs.
 
 ## Policy RAG
@@ -130,7 +130,7 @@ credit-risk-assessment/
 ## Submission checklist
 
 - Start Neo4j and run `python -m src.graph_build`.
-- Start Ollama with the `llama3.2:1b` model installed.
+- Start Ollama and install the `llama3.2:1b` model.
 - Run `python -m pytest -q` and save the final output in `tests/logs/`.
 - Run the chatbot demonstration questions and record their responses.
 - Review `docs/architecture.md` before submission.
