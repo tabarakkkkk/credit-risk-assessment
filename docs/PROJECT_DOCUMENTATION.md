@@ -198,7 +198,7 @@ Popular questions:
 
 ### Model and tools
 
-The agent uses Ollama with `llama3.2:1b`, configured by `OLLAMA_MODEL` and `OLLAMA_BASE_URL` in `.env`.
+The agent uses the free local Ollama model `qwen2.5:3b`, configured by `OLLAMA_MODEL` and `OLLAMA_BASE_URL` in `.env`. This model is larger than the previous 1B model and is more reliable for natural-language answers and tool selection.
 
 | Tool | Function | Purpose |
 |---|---|---|
@@ -304,7 +304,7 @@ NEO4J_URI=bolt://localhost:7687
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=your_actual_password
 NEO4J_DATABASE=neo4j
-OLLAMA_MODEL=llama3.2:1b
+OLLAMA_MODEL=qwen2.5:3b
 OLLAMA_BASE_URL=http://localhost:11434
 ```
 

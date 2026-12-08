@@ -20,7 +20,7 @@ Also make sure the existing `requirements.txt` dependencies are installed.
 
 ## 4. Configure keys
 Copy `.env.agent.example` values into the repository's `.env` file.
-Install Ollama, start it, and run `ollama pull llama3.2:1b`. Set the Ollama
+Install Ollama, start it, and run `ollama pull qwen2.5:3b`. Set the Ollama
 variables and Neo4j variables in `.env` for the project.
 
 ## 5. Build ChromaDB
@@ -38,7 +38,7 @@ Then test retrieval:
     python -m pytest tests/test_agent_tools.py -q
 
 ## 7. Test the live Agent
-After the API key is configured:
+After Ollama is running with the configured model:
 
     python -c "from src.agent import run_agent; print(run_agent('What documents are required for an education loan?'))"
 

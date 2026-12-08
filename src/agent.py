@@ -61,7 +61,7 @@ def _model():
     from langchain_ollama import ChatOllama
 
     return ChatOllama(
-        model=os.getenv("OLLAMA_MODEL", "llama3.2:1b"),
+        model=os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
         base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         temperature=0,
     )
@@ -69,7 +69,7 @@ def _model():
 def _extract_text(content: Any) -> str:
     """Return just the human-readable text from an LLM message's content.
 
-    OpenAI-style messages return `content` as a plain string. Gemini (and some
+    OpenAI-style messages return `content` as a plain string. Ollama (and some
     other providers) return a list of content blocks instead, e.g.
     [{"type": "text", "text": "...", "extras": {"signature": "..."}}].
     Blindly doing str(content) on that list dumps internal fields (like the
@@ -287,7 +287,7 @@ def run_agent(question: str, chat_history: list | None = None) -> dict:
         return {"status": "error", "answer": "Please enter a non-empty question.",
                 "logs": [], "iterations": 0}
     try:
-        # Do not spend a hosted-LLM round on a clear graph lookup. The
+        # Do not spend a local-LLM round on a clear graph lookup. The
         # understanding layer has already identified the intent and product.
         understanding = understand_query(
             question,

@@ -1,4 +1,6 @@
-"""Adapter from the Streamlit UI to the LangGraph agent."""
+"""Conversational adapter from the Streamlit UI to the LangGraph agent."""
+
+import re
 
 from src.agent import run_agent
 from langchain_core.messages import AIMessage, HumanMessage
@@ -11,6 +13,143 @@ REQUIRED_PREDICTION_FIELDS = {
     "loan_percent_income", "cb_person_default_on_file",
     "cb_person_cred_hist_length",
 }
+
+FIELD_LABELS = {
+    "person_age": "age",
+    "person_income": "yearly income",
+    "person_home_ownership": "home ownership (RENT, OWN, MORTGAGE, or OTHER)",
+    "person_emp_length": "employment length in years",
+    "loan_intent": "loan purpose",
+    "loan_amnt": "loan amount",
+    "loan_percent_income": "loan-to-income percentage (0–1, for example 0.25)",
+    "cb_person_default_on_file": "previous-default flag (Y or N)",
+    "cb_person_cred_hist_length": "credit-history length in years",
+}
+
+
+def _number(value):
+    return float(str(value).replace(",", "").replace("$", "").strip())
+
+
+def _extract_applicant_data(text):
+    """Extract model fields from ordinary conversational text.
+
+    This is intentionally conservative: values are only added when the user
+    labels them, so numbers in a normal question are not silently treated as
+    applicant data.
+    """
+    text = " ".join(str(text or "").split())
+    lower = text.lower()
+    data = {}
+
+    patterns = {
+        "person_age": r"(?:age\s*(?:is|:|=)?\s*(\d{2,3})|(\d{2,3})\s*years?\s*old)",
+        "person_income": r"(?:(?:yearly|annual|monthly)?\s*(?:income|salary)\s*(?:is|:|=)?\s*\$?([\d,]+(?:\.\d+)?)|earn(?:s)?\s*\$?([\d,]+(?:\.\d+)?)\s*(?:yearly|annually|per year))",
+        "person_emp_length": r"(?:employment|job|work)\s*(?:length|history|experience)?\s*(?:is|:|=)?\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)",
+        "cb_person_cred_hist_length": r"(?:credit history|credit-history)\s*(?:length|is|:|=)?\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)?",
+        "loan_amnt": r"(?:loan|borrow|borrowing)\s*(?:amount|value)?\s*(?:is|of|:|=)?\s*\$?([\d,]+(?:\.\d+)?)",
+        "loan_percent_income": r"(?:loan[- ]to[- ]income|loan[- ]income|dti)\s*(?:ratio|percentage|is|:|=)?\s*(\d+(?:\.\d+)?)\s*%?",
+    }
+    for field, pattern in patterns.items():
+        match = re.search(pattern, lower)
+        if match:
+            try:
+                value = _number(next(group for group in match.groups() if group is not None))
+                if field == "loan_percent_income" and ("%" in match.group(0) or value > 1):
+                    value /= 100
+                data[field] = int(value) if field in {"person_age", "person_income", "loan_amnt", "cb_person_cred_hist_length"} and value.is_integer() else value
+            except (TypeError, ValueError):
+                pass
+
+    home_values = {"rent": "RENT", "own": "OWN", "mortgage": "MORTGAGE", "other": "OTHER"}
+    home_match = re.search(r"(?:home|housing|ownership)\s*(?:situation|ownership)?\s*(?:is|:|=)?\s*\b(rent|own|mortgage|other)\b", lower)
+    if home_match:
+        data["person_home_ownership"] = home_values[home_match.group(1)]
+
+    intent_values = {
+        "education": "EDUCATION", "student": "EDUCATION", "medical": "MEDICAL",
+        "venture": "VENTURE", "business": "VENTURE", "personal": "PERSONAL",
+        "debt consolidation": "DEBTCONSOLIDATION", "home improvement": "HOMEIMPROVEMENT",
+    }
+    for phrase, value in sorted(intent_values.items(), key=lambda item: -len(item[0])):
+        if phrase in lower and ("loan" in lower or "purpose" in lower):
+            data["loan_intent"] = value
+            break
+
+    default_match = re.search(r"(?:previous|prior)\s+default\s*(?:on file|history)?\s*(?:is|:|=)?\s*(yes|no|y|n|true|false)", lower)
+    if default_match:
+        data["cb_person_default_on_file"] = "Y" if default_match.group(1) in {"yes", "y", "true"} else "N"
+
+    if "loan_percent_income" not in data and "loan_amnt" in data and "person_income" in data and data["person_income"]:
+        data["loan_percent_income"] = round(data["loan_amnt"] / data["person_income"], 4)
+    return data
+
+
+def _missing_risk_answer(data):
+    missing = sorted(REQUIRED_PREDICTION_FIELDS - set(data))
+    labels = ", ".join(FIELD_LABELS[field] for field in missing)
+    return {
+        "status": "ok",
+        "message": (
+            "I can calculate the applicant's risk, but I still need: " + labels + ". "
+            "You can send the values naturally in one message or several chat messages."
+        ),
+        "logs": [],
+        "iterations": 0,
+    }
+
+
+def _data_collection_answer(data):
+    """Acknowledge a free-text data message without inventing an answer."""
+    collected = ", ".join(FIELD_LABELS[field] for field in sorted(data))
+    missing = REQUIRED_PREDICTION_FIELDS - set(data)
+    if missing:
+        return {
+            "status": "ok",
+            "message": (
+                f"Got it — I recorded {collected}. To calculate risk, I still need: "
+                f"{', '.join(FIELD_LABELS[field] for field in sorted(missing))}. "
+                "You can continue in natural language, then ask: ‘What is my risk?’"
+            ),
+            "logs": [],
+            "iterations": 0,
+        }
+    return {
+        "status": "ok",
+        "message": "I recorded all required applicant details. Ask ‘What is my risk?’ and I will run the saved credit-risk model.",
+        "logs": [],
+        "iterations": 0,
+    }
+
+
+def _information_needed_answer(question):
+    """Answer conceptual questions about model inputs, not prediction requests."""
+    text = question.lower()
+    conceptual = any(phrase in text for phrase in (
+        "what information", "what data", "which fields", "what do you need",
+        "required information", "needed to give", "needed for a reliable",
+    ))
+    risk_context = any(term in text for term in ("risk", "default", "applicant", "prediction", "estimate"))
+    if not (conceptual and risk_context):
+        return None
+    return {
+        "status": "ok",
+        "message": (
+            "To produce an applicant-specific risk estimate, the model needs nine inputs:\n\n"
+            "- Age — the applicant's age.\n"
+            "- Yearly income — income used to assess repayment capacity.\n"
+            "- Home ownership — RENT, OWN, MORTGAGE, or OTHER.\n"
+            "- Employment length — years in employment.\n"
+            "- Loan purpose — such as EDUCATION, MEDICAL, PERSONAL, or VENTURE.\n"
+            "- Loan amount — the requested principal.\n"
+            "- Loan-to-income ratio — the loan amount relative to income, expressed from 0 to 1.\n"
+            "- Previous default flag — whether a previous default is recorded (Y or N).\n"
+            "- Credit-history length — years of credit history.\n\n"
+            "These inputs allow the saved model to estimate default probability. They do not determine approval, and the model cannot give a specific score when required values are missing or invalid."
+        ),
+        "logs": [],
+        "iterations": 0,
+    }
 
 
 def _safe_display_message(message, logs=None):
@@ -59,13 +198,21 @@ def _incomplete_specific_risk_question(question, applicant_data):
 def _general_risk_answer(question):
     text = question.lower()
     risk_terms = {"risk", "risky", "default", "credit", "borrower"}
-    general_terms = {"what", "why", "which", "factors", "affect", "makes", "cause"}
-    if risk_terms.intersection(text.split()) and general_terms.intersection(text.split()) and not _incomplete_specific_risk_question(question, None):
+    general_terms = {"what", "why", "which", "factors", "affect", "makes", "cause", "explain", "general"}
+    product = "education" if "education" in text or "student" in text else None
+    if risk_terms.intersection(text.split()) and (
+        general_terms.intersection(text.split()) or "risk for" in text or "risk of" in text
+    ) and not _incomplete_specific_risk_question(question, None):
+        product_note = (
+            " For an education loan, the project also considers education-specific eligibility, admission evidence, income stability, credit history, previous defaults, and the loan amount relative to income."
+            if product == "education" else ""
+        )
         return {
             "status": "ok",
             "message": (
                 "A loan may be considered riskier when the requested amount is high compared with income, the applicant has a high loan-to-income or DTI burden, unstable employment or income, a short credit history, previous defaults, or a loan purpose with additional eligibility requirements. The ML model combines applicant features to estimate default risk.\n\n"
-                "The project features include person_income, loan_amnt, loan_percent_income, person_emp_length, cb_person_cred_hist_length, and cb_person_default_on_file. This is a general explanation, not a prediction for a specific applicant."
+                "The project features include person_income, loan_amnt, loan_percent_income, person_emp_length, cb_person_cred_hist_length, and cb_person_default_on_file."
+                + product_note + " This is a general explanation, not a prediction for a specific applicant."
             ),
             "logs": [],
             "iterations": 0,
@@ -139,9 +286,13 @@ def _policy_answer(question):
         lines = ["Based on the available project policy documents:"]
         for match in matches[:3]:
             source = match.get("source", "policy document")
-            passage = " ".join(str(match.get("text", "")).split())
+            passage = re.sub(r"#{1,6}\s*", "", str(match.get("text", "")))
+            passage = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", passage)
+            passage = " ".join(passage.split())
+            if len(passage) > 650:
+                passage = passage[:650].rsplit(" ", 1)[0] + "…"
             if passage:
-                lines.append(f"- {passage} ({source})")
+                lines.append(f"- {passage}\n  Source: {source}")
         lines.append("These are educational project policies, not official lender rules.")
         return {
             "status": "ok",
@@ -156,6 +307,8 @@ def _policy_answer(question):
 def _prediction_answer(question, applicant_data):
     if not applicant_data:
         return None
+    if REQUIRED_PREDICTION_FIELDS - set(applicant_data):
+        return None
     text = question.lower()
     if not any(term in text for term in ("risk", "default", "predict", "probability", "assessment", "score")):
         return None
@@ -163,7 +316,12 @@ def _prediction_answer(question, applicant_data):
         from src.agent_tools import credit_risk_prediction
         result = credit_risk_prediction.invoke({"applicant_data": applicant_data})
         if result.get("status") != "ok":
-            return _cannot_determine()
+            return {
+                "status": "ok",
+                "message": "I could not calculate the risk because the applicant data is invalid. " + str(result.get("message", "Please check the values and try again.")),
+                "logs": [{"iteration": 1, "action": "tool_call", "tool": "credit_risk_prediction", "tool_input": {"applicant_data": applicant_data}, "tool_output": result}],
+                "iterations": 1,
+            }
         data = result["result"]
         return {
             "status": "ok",
@@ -171,8 +329,13 @@ def _prediction_answer(question, applicant_data):
             "logs": [{"iteration": 1, "action": "tool_call", "tool": "credit_risk_prediction", "tool_input": {"applicant_data": applicant_data}, "tool_output": result}],
             "iterations": 1,
         }
-    except Exception:
-        return _cannot_determine()
+    except Exception as exc:
+        return {
+            "status": "ok",
+            "message": f"I could not calculate the risk because the model rejected the applicant data: {type(exc).__name__}: {exc}",
+            "logs": [],
+            "iterations": 0,
+        }
 
 
 def _general_loan_answer(question):
@@ -185,6 +348,18 @@ def _general_loan_answer(question):
         term in text for term in ("how is the loan", "how do i calculate", "how are loans")
     ):
         return None
+    return {
+        "status": "ok",
+        "message": (
+            "A loan calculation normally depends on the requested principal, interest rate, "
+            "repayment period, payment frequency, and applicable fees. The project also "
+            "considers the requested amount compared with income and the applicant's DTI or "
+            "loan-to-income burden. An exact payment or risk estimate cannot be calculated "
+            "without the required values."
+        ),
+        "logs": [],
+        "iterations": 0,
+    }
 
 
 def _direct_graph_answer(question, understanding):
@@ -193,12 +368,18 @@ def _direct_graph_answer(question, understanding):
     if understanding.get("intent") != "graph_query" or not product:
         return None
     text = question.lower()
-    query_type = "product_policies" if any(word in text for word in ("policy", "policies", "govern")) else "product_requirements"
+    product_b = understanding.get("entities", {}).get("product_b", "")
+    query_type = (
+        "compare_products" if "compare" in text and product_b
+        else "product_policies" if any(word in text for word in ("policy", "policies", "govern"))
+        else "product_requirements"
+    )
     try:
         from src.agent_tools import query_lending_graph
         result = query_lending_graph.invoke({
             "query_type": query_type,
             "product": product,
+            "product_b": product_b,
             "query": question,
         })
         if result.get("status") != "ok":
@@ -209,6 +390,21 @@ def _direct_graph_answer(question, understanding):
                 "iterations": 1,
             }
         data = result.get("result", {})
+        if query_type == "compare_products":
+            first = data.get("a", {})
+            second = data.get("b", {})
+            return {
+                "status": "ok",
+                "message": (
+                    f"Comparison of {first.get('product', product)} and {second.get('product', product_b)}: "
+                    f"{first.get('documents', [])} and {second.get('documents', [])} are the listed document requirements. "
+                    f"The first product has a default rate of {first.get('stats', {}).get('default_rate', 'not available')}; "
+                    f"the second has {second.get('stats', {}).get('default_rate', 'not available')}. "
+                    "These are sample project statistics and requirements."
+                ),
+                "logs": [{"iteration": 1, "action": "tool_call", "tool": "query_lending_graph", "tool_input": {"query_type": query_type, "product": product, "product_b": product_b}, "tool_output": result}],
+                "iterations": 1,
+            }
         if query_type == "product_requirements":
             documents = data.get("documents", [])
             conditions = data.get("eligibility_conditions", [])
@@ -254,6 +450,13 @@ def ask_agent(question, chat_history=None, applicant_data=None, application_hist
     if _incomplete_question(question):
         return _cannot_determine()
     question_lower = question.lower()
+    user_history = [
+        item.get("content", "") for item in (chat_history or [])
+        if isinstance(item, dict) and item.get("role") == "user"
+    ]
+    extracted_data = _extract_applicant_data(" ".join(user_history + [question]))
+    # Explicit form data wins over values inferred from chat text.
+    conversation_data = {**extracted_data, **(applicant_data or {})}
     understanding = understand_query(
         question,
         [item.get("content", "") for item in (chat_history or []) if isinstance(item, dict)],
@@ -261,7 +464,25 @@ def ask_agent(question, chat_history=None, applicant_data=None, application_hist
     simple_answer = _simple_conversation_answer(question)
     if simple_answer:
         return simple_answer
-    prediction_answer = _prediction_answer(question, applicant_data)
+    explicit_request = any(term in question_lower for term in (
+        "?", "what", "how", "why", "explain", "tell", "risk", "default",
+        "predict", "calculate", "policy", "document", "require", "eligible",
+        "compare", "help",
+    ))
+    if extracted_data and not explicit_request:
+        return _data_collection_answer(conversation_data)
+    information_answer = _information_needed_answer(question)
+    if information_answer:
+        return information_answer
+    explicit_policy = any(term in question_lower for term in (
+        "policy", "policies", "guidance", "repayment", "interest rate",
+        "dti", "collateral", "loan limit", "previous default policy",
+    ))
+    if explicit_policy:
+        policy_answer = _policy_answer(question)
+        if policy_answer:
+            return policy_answer
+    prediction_answer = _prediction_answer(question, conversation_data)
     if prediction_answer:
         return prediction_answer
     graph_answer = _direct_graph_answer(question, understanding)
@@ -271,24 +492,16 @@ def ask_agent(question, chat_history=None, applicant_data=None, application_hist
         policy_answer = _policy_answer(question)
         if policy_answer:
             return policy_answer
+    if understanding["intent"] == "prediction" and (not conversation_data or REQUIRED_PREDICTION_FIELDS - set(conversation_data)):
+        return _missing_risk_answer(conversation_data)
     loan_answer = _general_loan_answer(question)
     if loan_answer:
         return loan_answer
     general_answer = _general_risk_answer(question)
     if general_answer:
         return general_answer
-    if understanding["intent"] == "prediction" and not applicant_data and understanding["missing_fields"]:
-        return {
-            "status": "ok",
-            "message": (
-                "The specific risk cannot be determined because the required applicant information is incomplete. "
-                "Please provide the complete applicant fields through the application form."
-            ),
-            "logs": [],
-            "iterations": 0,
-        }
     history_terms = (
-        "previous", "prior", "last application", "application history",
+        "previous application", "prior application", "last application", "application history",
         "submitted application", "my risk", "previous loan", "old application",
     )
     asks_about_history = any(term in question_lower for term in history_terms)

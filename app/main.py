@@ -288,6 +288,10 @@ def chatbot_page():
         st.session_state.chat_history=[]
     if st.session_state.get("last_agent_route"):
         st.caption(f"Last route: {st.session_state.last_agent_route}")
+    if st.session_state.get("last_agent_logs"):
+        with st.expander("Agent execution details", expanded=False):
+            st.caption(f"Tool rounds: {st.session_state.get('last_agent_iterations', 0)} / 5")
+            st.json(st.session_state.last_agent_logs)
     clear_col, _ = st.columns([.2, .8])
     with clear_col:
         if st.button("Clear chat", key="clear_chat", width="stretch"):

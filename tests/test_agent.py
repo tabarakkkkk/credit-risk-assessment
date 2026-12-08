@@ -198,7 +198,7 @@ def test_agent_survives_a_tool_exception():
 
 
 # ---------------------------------------------------------------------------
-# Gemini (and some other providers) return `content` as a list of blocks
+# Ollama and some other providers may return `content` as a list of blocks
 # instead of a plain string, e.g. [{"type": "text", "text": "...",
 # "extras": {"signature": "..."}}]. The final answer must be clean text,
 # never a dump of that raw structure.

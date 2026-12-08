@@ -37,6 +37,29 @@ complete preprocessing and classifier pipeline to
 
 The current test metrics are recorded in [docs/metrics.md](docs/metrics.md).
 
+## Conversational agent acceptance scenarios
+
+The chatbot accepts normal free-text messages and keeps user messages as
+conversation context. The required acceptance scenarios are covered by the
+automated tests:
+
+1. **Early stop:** a policy question calls ChromaDB once and returns the grounded answer.
+2. **Multi-tool chaining:** combined questions can call ChromaDB and Neo4j in the same agent turn.
+3. **Missing information:** a risk question asks for the missing applicant fields instead of inventing a score.
+4. **Invalid input recovery:** invalid applicant values produce a clear correction message and do not crash the GUI.
+
+Example free-text risk conversation:
+
+```text
+I am 30 years old, yearly income 50000, home ownership RENT,
+employment length 5 years, education loan amount 10000,
+loan-to-income 0.2, previous default N, credit history length 6 years.
+What is my risk?
+```
+
+The assistant extracts the details across chat turns and routes the complete
+case to the saved credit-risk model.
+
 ## Agent integration
 
 The Streamlit chatbot uses the LangGraph workflow in `src/agent.py`. The agent
@@ -47,7 +70,7 @@ the application with:
 python -m streamlit run app/main.py
 ```
 
-Ollama must be running with the `llama3.2:1b` model for live chatbot answers. The agent itself limits tool
+Ollama must be running with the `qwen2.5:3b` model for live chatbot answers. The agent itself limits tool
 execution to five iterations and returns structured execution logs.
 
 ## Policy RAG
@@ -130,7 +153,7 @@ credit-risk-assessment/
 ## Submission checklist
 
 - Start Neo4j and run `python -m src.graph_build`.
-- Start Ollama and install the `llama3.2:1b` model.
+- Start Ollama and install the `qwen2.5:3b` model.
 - Run `python -m pytest -q` and save the final output in `tests/logs/`.
 - Run the chatbot demonstration questions and record their responses.
 - Review `docs/architecture.md` before submission.

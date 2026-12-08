@@ -43,18 +43,34 @@ def normalize_query(text: str) -> str:
 def understand_query(question: str, history: list[str] | None = None) -> dict:
     normalized = normalize_query(question)
     context = normalize_query(" ".join(history or []))
+    # Route from the current user turn first. Previous turns are context for
+    # follow-ups, but must not override a new policy/product question.
     combined = f"{context} {normalized}".strip()
-    tokens = set(combined.split())
+    tokens = set(normalized.split())
     scores = {
         intent: sum(1 for concept in concepts if concept in tokens or concept in combined)
         for intent, concepts in CONCEPTS.items()
     }
+    current_scores = {
+        intent: sum(1 for concept in concepts if concept in tokens or concept in normalized)
+        for intent, concepts in CONCEPTS.items()
+    }
+    if max(current_scores.values(), default=0) > 0:
+        scores = current_scores
     if scores["prediction"] and scores["general"] and not scores["graph_query"]:
-        intent = "general_risk" if not any(x in combined for x in ("my", "this", "calculate", "predict", "risk for")) else "prediction"
+        # "risk for an education loan" is a general product question, not a
+        # prediction for a named applicant. Require applicant-specific wording
+        # or numeric input before treating it as an ML prediction request.
+        specific_prediction = any(x in combined for x in (
+            "my", "this applicant", "my application", "borrower",
+            "calculate", "predict", "probability",
+        )) or bool(re.search(r"\b\d+(?:\.\d+)?\b", normalized))
+        intent = "prediction" if specific_prediction else "general_risk"
     else:
         intent = max(scores, key=scores.get)
-    confidence = scores[intent] / max(1, sum(scores.values()))
-    if scores[intent] == 0 or confidence < 0.25:
+    confidence_key = "general" if intent == "general_risk" else intent
+    confidence = scores[confidence_key] / max(1, sum(scores.values()))
+    if scores[confidence_key] == 0 or confidence < 0.25:
         intent = "unknown"
 
     entities = {}
@@ -64,13 +80,20 @@ def understand_query(question: str, history: list[str] | None = None) -> dict:
     for alias, field in sorted(FIELD_ALIASES.items(), key=lambda item: -len(item[0])):
         if alias in combined:
             entities.setdefault("fields", []).append(field)
+    products = []
     for value, canonical in {
         "education": "EDUCATION", "student": "EDUCATION", "medical": "MEDICAL",
         "personal": "PERSONAL", "business": "VENTURE", "venture": "VENTURE",
         "home improvement": "HOMEIMPROVEMENT",
     }.items():
         if value in combined:
-            entities["product"] = canonical
+            if canonical not in products:
+                products.append(canonical)
+    if products:
+        entities["product"] = products[0]
+        entities["products"] = products
+        if len(products) > 1:
+            entities["product_b"] = products[1]
 
     missing = sorted(MODEL_FIELDS - set(entities.get("fields", []))) if intent == "prediction" else []
     return {
